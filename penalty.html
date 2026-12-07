@@ -12,6 +12,9 @@
   #overlay p { margin: 0; max-width: 470px; line-height: 1.45; color: #cfd6e4; }
   #playFlat { font: inherit; font-size: 17px; padding: 12px 22px; border-radius: 8px; border: 1px solid #fff; background: transparent; color: #fff; cursor: pointer; }
   #hint { font-size: 14px; color: #9aa5b8; }
+  #power { font-size: 15px; color: #cfd6e4; }
+  #power button { font: inherit; margin-left: 8px; padding: 8px 14px; border-radius: 6px; border: 1px solid #5b6680; background: transparent; color: #fff; cursor: pointer; }
+  #power button.on { background: #ff5a1f; border-color: #ff5a1f; }
 </style>
 <script type="importmap">
 { "imports": {
@@ -24,7 +27,8 @@
 <div id="overlay">
   <h1>VR PENALTY TAKER</h1>
   <p>Strap a controller to each foot (or hold them low in your hands). The ball appears at your feet. Kick it for real: your swing sets the power and direction. No buttons needed.</p>
-  <p id="hint">Press ENTER VR below first, then strap the controllers on. Clear 2 metres around you.</p>
+  <p id="hint">Press ENTER VR below first, then strap the controllers on. When the board says HOLD STILL, look down with your toes pointing at the goal. Toes at the ball = power shot. Open your foot = placed shot with curl.</p>
+  <div id="power">Shot power: <button data-p="low">Low</button><button data-p="normal">Normal</button><button data-p="high">High</button></div>
   <button id="playFlat">Play on this screen instead (swipe to shoot)</button>
 </div>
 
@@ -36,9 +40,15 @@ import { VRButton } from 'three/addons/webxr/VRButton.js';
 const R = 0.11, G = 9.8;
 const GOAL_Z = -11, GOAL_HALF_W = 3.66, GOAL_H = 2.44, POST_R = 0.06;
 const KEEPER_Z = GOAL_Z + 0.35, KEEPER_HALF = 0.95;
-const POWER = 3.0;              // ball speed = foot speed x POWER  (raise it if shots feel weak)
+const POWER_LEVELS = { low: 2.6, normal: 3.4, high: 4.4 };   // ball speed = foot speed x POWER
+let powerName = 'normal';
+try { powerName = localStorage.getItem('vrpen-power') || 'normal'; } catch (e) {}
+if (!POWER_LEVELS[powerName]) powerName = 'normal';
+let POWER = POWER_LEVELS[powerName];
+const CURL = 0.4;               // how strongly a sliced contact bends the ball
+const clamp = THREE.MathUtils.clamp;
 const MIN_KICK = 0.9;           // foot speed (m/s) needed to count as a kick
-const KICK_REACH = 0.25;        // how close (m, sideways) the controller must pass to the ball
+const KICK_REACH = 0.19;        // how close (m) the boot must pass to the ball's centre
 
 // ---------- renderer / scene ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -125,12 +135,18 @@ const shadow = new THREE.Mesh(new THREE.CircleGeometry(R * 1.1, 16), new THREE.M
 shadow.rotation.x = -Math.PI / 2; scene.add(shadow);
 const vel = new THREE.Vector3();
 
-function physStep(p, v, h) {       // shared by the real ball and the keeper's prediction
+const spin = { s: 0 };              // sidespin: + bends the ball to the kicker's left
+function physStep(p, v, h, sp) {   // shared by the real ball and the keeper's prediction
+  if (sp && sp.s !== 0) {
+    const hs = Math.hypot(v.x, v.z);
+    if (hs > 0.5 && p.y > R + 0.02) { const a = CURL * sp.s * hs * h, lx = v.z / hs, lz = -v.x / hs; v.x += lx * a; v.z += lz * a; }
+    sp.s *= Math.max(0, 1 - 0.5 * h);
+  }
   v.y -= G * h; p.addScaledVector(v, h);
   if (p.y < R) {
     p.y = R;
-    if (v.y < -0.8) { v.y = -v.y * 0.55; v.x *= 0.92; v.z *= 0.92; }
-    else { v.y = 0; const f = Math.max(0, 1 - 0.5 * h); v.x *= f; v.z *= f; }
+    if (v.y < -0.8) { v.y = -v.y * 0.55; v.x *= 0.96; v.z *= 0.96; }
+    else { v.y = 0; const f = Math.max(0, 1 - 0.2 * h); v.x *= f; v.z *= f; }
   }
 }
 
@@ -171,7 +187,7 @@ for (let i = 0; i < 2; i++) {
   const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.08, 0.27), bootMat); shoe.position.set(0, 0, -0.04);
   const ankle = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.055, 0.14, 10), bootMat); ankle.position.set(0, 0.1, 0.06);
   boot.add(shoe, ankle); boot.visible = false; scene.add(boot);
-  const f = { grip, boot, pos: new THREE.Vector3(), prev: new THREE.Vector3(), v: new THREE.Vector3(), hist: [], source: null, seen: false };
+  const f = { grip, boot, pos: new THREE.Vector3(), prev: new THREE.Vector3(), v: new THREE.Vector3(), hist: [], source: null, seen: false, q: new THREE.Quaternion(), qCal: null, hCal: 0, fwd: new THREE.Vector3(0, 0, -1), still: 0, peak: 0 };
   ctrl.addEventListener('connected', e => { f.source = e.data; });
   ctrl.addEventListener('disconnected', () => { f.source = null; });
   feet.push(f);
@@ -212,7 +228,8 @@ let phase = 'ready';              // ready | flight | after
 let kicks = [];                   // results of this round: true = goal
 let level = 1, totalGoals = 0, best = 1, flightT = 0, afterT = 0, resolved = false, roundDone = false;
 let message = 'KICK THE BALL';
-let roundNote = '';
+let roundNote = '', info = '', calibT = 0;
+const tmpQ = new THREE.Quaternion();
 try { best = parseInt(localStorage.getItem('vrpen-best') || '1', 10) || 1; } catch (e) {}
 
 function drawBoard() {
@@ -229,7 +246,7 @@ function drawBoard() {
     g.fillStyle = i >= kicks.length ? '#2a3142' : (kicks[i] ? '#2ee66b' : '#e0463c'); g.fill();
   }
   g.fillStyle = '#ffd84a'; g.font = 'bold 62px system-ui, sans-serif'; g.fillText(message, 512, 268);
-  g.fillStyle = '#9aa5b8'; g.font = '32px system-ui, sans-serif'; g.fillText('BEST LEVEL ' + best, 512, 340);
+  g.fillStyle = '#9aa5b8'; g.font = '32px system-ui, sans-serif'; g.fillText(info || ('BEST LEVEL ' + best), 512, 340);
   boardTex.needsUpdate = true;
 }
 function say(m) { message = m; drawBoard(); }
@@ -242,12 +259,21 @@ function placeBall() {
   } else ball.position.set(0, R, -2.5);
   spotMark.position.set(ball.position.x, 0.011, ball.position.z);
   vel.set(0, 0, 0); ball.rotation.set(0, 0, 0);
-  resetKeeper(); phase = 'ready'; resolved = false;
+  resetKeeper(); phase = 'ready'; resolved = false; spin.s = 0; ball.visible = true; shadow.visible = true;
+}
+function startCalib() {            // learn where each foot's toes point, and how high the controller sits
+  phase = 'calib'; calibT = 0; ball.visible = false; shadow.visible = false;
+  for (const f of feet) f.still = 0;
+  info = 'LOOK DOWN AT YOUR FEET, TOES POINTING AT THE GOAL'; say('FEET STRAIGHT - HOLD STILL');
+}
+function endCalib(ok) {
+  info = ok ? 'FEET SET - POWER: ' + powerName.toUpperCase() : '';
+  placeBall(); say(roundDone ? roundNote : 'KICK THE BALL');
 }
 
 function predict() {
-  const p = ball.position.clone(), v = vel.clone(); let t = 0; const h = 1 / 120;
-  while (t < 4) { physStep(p, v, h); t += h; if (p.z <= KEEPER_Z) return { x: p.x, y: p.y, t }; }
+  const p = ball.position.clone(), v = vel.clone(), sp = { s: spin.s }; let t = 0; const h = 1 / 120;
+  while (t < 4) { physStep(p, v, h, sp); t += h; if (p.z <= KEEPER_Z) return { x: p.x, y: p.y, t }; }
   return null;
 }
 function randn() { return (Math.random() + Math.random() + Math.random() - 1.5) * 1.15; }
@@ -325,36 +351,65 @@ function update(dt) {
   for (const f of feet) {
     f.seen = renderer.xr.isPresenting && f.grip.visible;
     f.boot.visible = f.seen;
-    if (!f.seen) { f.hist.length = 0; continue; }
-    f.prev.copy(f.pos); f.grip.getWorldPosition(f.pos);
-    f.boot.position.set(f.pos.x, Math.max(0.05, f.pos.y - 0.06), f.pos.z);
+    if (!f.seen) { f.hist.length = 0; f.still = 0; continue; }
+    f.prev.copy(f.pos); f.grip.getWorldPosition(f.pos); f.grip.getWorldQuaternion(f.q);
     f.hist.push({ p: f.pos.clone(), t: now });
-    while (f.hist.length > 2 && now - f.hist[0].t > 0.08) f.hist.shift();
-    const o = f.hist[0], span = now - o.t;
+    while (f.hist.length > 2 && now - f.hist[0].t > 0.15) f.hist.shift();
+    // power = fastest moment of the last 0.15 s (steadier than one frame); direction = last ~0.06 s
+    f.peak = 0;
+    for (let i = 2; i < f.hist.length; i++) { const a = f.hist[i - 2], b = f.hist[i], d = b.t - a.t; if (d > 0.01) f.peak = Math.max(f.peak, a.p.distanceTo(b.p) / d); }
+    let k = f.hist.length - 1; while (k > 0 && now - f.hist[k].t < 0.06) k--;
+    const o = f.hist[k], span = now - o.t;
     if (span > 0.015) f.v.copy(f.pos).sub(o.p).divideScalar(span); else f.v.set(0, 0, 0);
+    if (f.qCal) { tmpQ.copy(f.q).multiply(f.qCal); f.fwd.set(0, 0, -1).applyQuaternion(tmpQ); f.fwd.y = 0; if (f.fwd.lengthSq() < 0.01) f.fwd.set(0, 0, -1); f.fwd.normalize(); }
+    f.boot.position.set(f.pos.x, f.qCal ? Math.max(0.045, f.pos.y - f.hCal + 0.045) : Math.max(0.05, f.pos.y - 0.06), f.pos.z);
+    f.boot.rotation.y = Math.atan2(-f.fwd.x, -f.fwd.z);
+    f.still = (f.v.length() < 0.25 && f.pos.y < 0.7) ? f.still + dt : 0;
   }
 
-  if (phase === 'ready') {
+  if (phase === 'calib') {
+    calibT += dt;
+    const seen = feet.filter(f => f.seen);
+    if (seen.length && seen.every(f => f.still > 1.2)) {
+      for (const f of seen) { f.qCal = f.q.clone().invert(); f.hCal = f.pos.y; f.fwd.set(0, 0, -1); }
+      tone(880, 880, 0.12, 'triangle', 0.25); endCalib(true);
+    } else if (calibT > 10) endCalib(false);
+  } else if (phase === 'ready') {
+    const px = ball.position.x, pz = ball.position.z;
     for (const f of feet) {
-      if (!f.seen || f.hist.length < 3 || f.pos.y > 0.55) continue;
-      const speed = f.v.length(); if (speed < MIN_KICK) continue;
-      // closest point of this frame's foot path to the ball (sideways distance only)
-      const ax = f.prev.x, az = f.prev.z, bx = f.pos.x, bz = f.pos.z, px = ball.position.x, pz = ball.position.z;
-      const len2 = (bx - ax) ** 2 + (bz - az) ** 2;
-      const t = len2 > 1e-8 ? THREE.MathUtils.clamp(((px - ax) * (bx - ax) + (pz - az) * (bz - az)) / len2, 0, 1) : 1;
-      const cx = ax + (bx - ax) * t, cz = az + (bz - az) * t;
-      if (Math.hypot(px - cx, pz - cz) > KICK_REACH) continue;
-      tmp.set(px - cx, 0, pz - cz);
-      if (tmp.x * f.v.x + tmp.z * f.v.z <= 0) continue;                  // foot must be moving into the ball
-      // direction: mostly the swing, a little from where on the ball you hit it, plus natural lift
-      const horiz = Math.hypot(f.v.x, f.v.z) || 1;
-      tmp2.set(f.v.x / horiz, 0, f.v.z / horiz);
-      if (tmp.lengthSq() > 1e-6) tmp2.addScaledVector(tmp.normalize(), 0.3).normalize();
-      const lift = 0.25 + Math.max(0, f.v.y / speed) * 0.6;
-      tmp2.y = lift; tmp2.normalize();
-      const ballSpeed = THREE.MathUtils.clamp(speed * POWER, 4, 30);
+      if (!f.seen || f.hist.length < 3) continue;
+      if ((f.qCal ? f.pos.y - f.hCal : f.pos.y - 0.2) > 0.35) continue;      // foot too high to be striking a ball on the ground
+      const avg = f.v.length(), speed = Math.max(avg, Math.min(f.peak, avg * 1.5)); if (speed < MIN_KICK) continue;   // peak is capped so one tracking jump can't fake a rocket
+      const vh = Math.hypot(f.v.x, f.v.z); if (vh < 0.3) continue;
+      const sx = f.v.x / vh, sz = f.v.z / vh;                               // swing direction
+      const fx = f.qCal ? f.fwd.x : sx, fz = f.qCal ? f.fwd.z : sz;         // where the toes point
+      // the boot is three points, heel to toe, swept along this frame's movement
+      const mx = f.pos.x - f.prev.x, mz = f.pos.z - f.prev.z, len2 = mx * mx + mz * mz;
+      let bestD = 1e9, cx = 0, cz = 0;
+      for (const off of [-0.08, 0.04, 0.16]) {
+        const ax = f.prev.x + fx * off, az = f.prev.z + fz * off;
+        const t = len2 > 1e-8 ? clamp(((px - ax) * mx + (pz - az) * mz) / len2, 0, 1) : 1;
+        const qx = ax + mx * t, qz = az + mz * t, d = Math.hypot(px - qx, pz - qz);
+        if (d < bestD) { bestD = d; cx = qx; cz = qz; }
+      }
+      if (bestD > KICK_REACH) continue;
+      if ((px - cx) * sx + (pz - cz) * sz <= 0) continue;                   // foot must be moving into the ball
+      // which part of the boot meets the ball: laces (toes along the swing) or the side of an opened foot
+      let nx = sx, nz = sz, side = false;
+      if (f.qCal) {
+        const dF = fx * sx + fz * sz, dS = -fz * sx + fx * sz;
+        if (Math.abs(dS) > Math.abs(dF)) { side = true; const sg = Math.sign(dS) || 1; nx = -fz * sg; nz = fx * sg; }
+        else { const sg = dF >= 0 ? 1 : -1; nx = fx * sg; nz = fz * sg; }
+      }
+      const wn = side ? 0.65 : 0.45;                                         // how much the boot face steers the ball
+      let dx = sx * (1 - wn) + nx * wn, dz = sz * (1 - wn) + nz * wn; const dl = Math.hypot(dx, dz) || 1; dx /= dl; dz /= dl;
+      const up = Math.max(0, f.v.y / (f.v.length() || 1));
+      tmp2.set(dx, side ? 0.10 + up * 0.45 : 0.22 + up * 0.6, dz).normalize();
+      const ballSpeed = clamp(speed * POWER * (side ? 0.78 : 1), 5, 32);
       vel.copy(tmp2).multiplyScalar(ballSpeed);
-      launch(THREE.MathUtils.clamp(ballSpeed / 25, 0, 1), f);
+      spin.s = f.qCal ? clamp(sz * nx - sx * nz, -1, 1) * 1.2 : 0;           // sliced contact = curl
+      info = (side ? 'SIDE-FOOT  ' : 'LACES  ') + Math.round(ballSpeed * 3.6) + ' km/h' + (Math.abs(spin.s) > 0.25 ? '  WITH CURL' : '');
+      launch(clamp(ballSpeed / 25, 0, 1), f);
       break;
     }
   } else {
@@ -362,7 +417,7 @@ function update(dt) {
     const steps = 6, h = dt / steps;
     for (let i = 0; i < steps; i++) {
       const prevZ = ball.position.z;
-      physStep(ball.position, vel, h);
+      physStep(ball.position, vel, h, spin);
       if (phase === 'flight' && !resolved) flightChecks(prevZ);
       // net
       const p = ball.position;
@@ -377,7 +432,7 @@ function update(dt) {
       const slow = Math.hypot(vel.x, vel.z) < 0.4 && ball.position.y <= R + 0.01;
       if (flightT > 6 || (flightT > 0.6 && slow) || ball.position.z > 6 || Math.abs(ball.position.x) > 30) finish(false, 'TOO SOFT', sfx.miss);
     }
-    if (phase === 'after') { afterT -= dt; if (afterT <= 0) { placeBall(); say(roundDone ? roundNote : 'KICK THE BALL'); } }
+    if (phase === 'after') { afterT -= dt; if (afterT <= 0) { placeBall(); if (roundDone && renderer.xr.isPresenting) startCalib(); else say(roundDone ? roundNote : 'KICK THE BALL'); } }
   }
   shadow.position.set(ball.position.x, 0.012, ball.position.z);
   shadow.scale.setScalar(THREE.MathUtils.clamp(1 - ball.position.y * 0.3, 0.3, 1));
@@ -393,16 +448,24 @@ renderer.domElement.addEventListener('pointerup', e => {
   const tx = dx / window.innerWidth * 9;
   const ty = THREE.MathUtils.clamp((-dy / window.innerHeight) * 4.5 - 0.6, 0.15, 3.4);
   const T = THREE.MathUtils.clamp(ms / 300, 0.45, 1.4);
-  vel.set((tx - ball.position.x) / T, (ty - ball.position.y + 0.5 * G * T * T) / T, (GOAL_Z - ball.position.z) / T);
+  vel.set((tx - ball.position.x) / T, (ty - ball.position.y + 0.5 * G * T * T) / T, (GOAL_Z - ball.position.z) / T); spin.s = 0; info = '';
   launch(THREE.MathUtils.clamp(vel.length() / 25, 0, 1), null);
 });
 
 const overlay = document.getElementById('overlay');
+for (const b of document.querySelectorAll('#power button')) {
+  b.classList.toggle('on', b.dataset.p === powerName);
+  b.addEventListener('click', () => {
+    powerName = b.dataset.p; POWER = POWER_LEVELS[powerName];
+    try { localStorage.setItem('vrpen-power', powerName); } catch (e) {}
+    for (const o of document.querySelectorAll('#power button')) o.classList.toggle('on', o === b);
+  });
+}
 document.getElementById('playFlat').addEventListener('click', () => { audio(); overlay.style.display = 'none'; say('SWIPE UP TO SHOOT'); });
 if (!('xr' in navigator)) document.getElementById('hint').textContent = 'This browser has no VR. Open this same link in the Meta Quest Browser to play with your feet.';
 
-renderer.xr.addEventListener('sessionstart', () => { audio(); overlay.style.display = 'none'; kicks = []; roundDone = false; setTimeout(() => { placeBall(); say('KICK THE BALL'); }, 600); });
-renderer.xr.addEventListener('sessionend', () => { placeFlatCamera(); placeBall(); overlay.style.display = 'flex'; });
+renderer.xr.addEventListener('sessionstart', () => { audio(); overlay.style.display = 'none'; kicks = []; roundDone = false; for (const f of feet) { f.qCal = null; f.fwd.set(0, 0, -1); } ball.visible = false; shadow.visible = false; phase = 'calib'; calibT = -1; setTimeout(startCalib, 600); });
+renderer.xr.addEventListener('sessionend', () => { info = ''; placeFlatCamera(); placeBall(); overlay.style.display = 'flex'; });
 window.addEventListener('resize', () => { if (renderer.xr.isPresenting) return; renderer.setSize(window.innerWidth, window.innerHeight); placeFlatCamera(); });
 
 // ---------- loop ----------
