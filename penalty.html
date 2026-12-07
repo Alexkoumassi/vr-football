@@ -59,9 +59,9 @@ document.body.appendChild(renderer.domElement);
 document.body.appendChild(VRButton.createButton(renderer));
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x070b18);
-scene.fog = new THREE.Fog(0x070b18, 40, 90);
-const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.05, 140);
+scene.fog = new THREE.Fog(0xc2d7ee, 120, 460);
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0;
+const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.05, 700);
 function placeFlatCamera() {
   const aspect = window.innerWidth / window.innerHeight;
   camera.aspect = aspect;
@@ -71,67 +71,76 @@ function placeFlatCamera() {
 }
 placeFlatCamera();
 
-scene.add(new THREE.HemisphereLight(0xbfd4ff, 0x1a3a1a, 1.1));
-const sun = new THREE.DirectionalLight(0xffffff, 1.4); sun.position.set(4, 12, 4); scene.add(sun);
+scene.add(new THREE.HemisphereLight(0xdcecff, 0x5a6a3a, 0.7 * Math.PI));
+const sun = new THREE.DirectionalLight(0xfff3e0, 1.8 * Math.PI); sun.position.set(-18, 40, 16); scene.add(sun);
 
-// ---------- pitch ----------
-function pitchTexture() {
-  const c = document.createElement('canvas'); c.width = 256; c.height = 1024;
-  const g = c.getContext('2d');
-  for (let i = 0; i < 16; i++) { g.fillStyle = i % 2 ? '#2f8a3a' : '#297a33'; g.fillRect(0, i * 64, 256, 64); }
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
-}
-const pitch = new THREE.Mesh(new THREE.PlaneGeometry(70, 80), new THREE.MeshLambertMaterial({ map: pitchTexture() }));
-pitch.rotation.x = -Math.PI / 2; pitch.position.set(0, 0, -5); scene.add(pitch);
-const lineMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-function line(w, d, x, z) { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), lineMat); m.rotation.x = -Math.PI / 2; m.position.set(x, 0.01, z); scene.add(m); }
-line(70, 0.12, 0, GOAL_Z);                                     // goal line
-line(18.32, 0.12, 0, GOAL_Z + 5.5); line(0.12, 5.5, -9.16, GOAL_Z + 2.75); line(0.12, 5.5, 9.16, GOAL_Z + 2.75);       // 6-yard box
-line(40.3, 0.12, 0, GOAL_Z + 16.5); line(0.12, 16.5, -20.15, GOAL_Z + 8.25); line(0.12, 16.5, 20.15, GOAL_Z + 8.25);   // penalty area
-const spotMark = new THREE.Mesh(new THREE.CircleGeometry(0.11, 20), lineMat);
-spotMark.rotation.x = -Math.PI / 2; spotMark.position.set(0, 0.011, -0.6); scene.add(spotMark);
+// ---------- Dribble Kings look: shared helpers ----------
+const lin = h => new THREE.Color(h);
+const rand = (a, b) => a + Math.random() * (b - a), pick = a => a[Math.floor(Math.random() * a.length)], lerp = (a, b, t) => a + (b - a) * t;
+const MC = {};
+function MS(c, rough, metal) { const k = c + '|' + (rough == null ? .8 : rough) + '|' + (metal || 0); if (!MC[k]) MC[k] = new THREE.MeshStandardMaterial({ color: lin(c), roughness: rough == null ? .8 : rough, metalness: metal || 0 }); return MC[k]; }
+function ML(c) { const k = 'L' + c; if (!MC[k]) MC[k] = new THREE.MeshLambertMaterial({ color: lin(c) }); return MC[k]; }
+function canvasTex(w, h, draw, rep) { const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; if (rep) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rep[0], rep[1]); } return t; }
+function repTex(base, rx, ry) { const t = base.clone(); t.needsUpdate = true; t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx, ry); return t; }
+function shade(hex, a) { const c = new THREE.Color(hex); c.offsetHSL(0, 0, a); return '#' + c.getHexString(); }
+function noiseFill(c, w, h, n, a) { for (let i = 0; i < n; i++) { c.fillStyle = Math.random() < .5 ? 'rgba(0,0,0,' + a + ')' : 'rgba(255,255,255,' + a + ')'; c.fillRect(Math.random() * w, Math.random() * h, 2, 1); } }
 
-// ---------- stands and floodlights ----------
-function crowdTexture() {
-  const c = document.createElement('canvas'); c.width = 512; c.height = 128;
-  const g = c.getContext('2d'); g.fillStyle = '#10141f'; g.fillRect(0, 0, 512, 128);
-  const cols = ['#e8e8e8', '#d33', '#39f', '#fc3', '#7c7', '#999'];
-  for (let i = 0; i < 2600; i++) { g.fillStyle = cols[(Math.random() * cols.length) | 0]; g.fillRect(Math.random() * 512, Math.random() * 128, 2, 2); }
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
-}
-const crowdMat = new THREE.MeshBasicMaterial({ map: crowdTexture() });
-function stand(w, x, z, ry) { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, 11), crowdMat); m.position.set(x, 6, z); m.rotation.set(-0.35, ry, 0, 'YXZ'); scene.add(m); }
-stand(80, 0, -30, 0); stand(80, -36, -5, Math.PI / 2); stand(80, 36, -5, -Math.PI / 2); stand(80, 0, 26, Math.PI);
-for (const [x, z] of [[-33, -28], [33, -28], [-33, 22], [33, 22]]) {
-  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.2, 18), new THREE.MeshBasicMaterial({ color: 0x2a2f3a })); pole.position.set(x, 9, z); scene.add(pole);
-  const lamp = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.6, 0.3), new THREE.MeshBasicMaterial({ color: 0xffffee })); lamp.position.set(x, 18.5, z); lamp.lookAt(0, 0, -5); scene.add(lamp);
-}
-
-// ---------- goal ----------
-const postMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
-for (const s of [-1, 1]) { const p = new THREE.Mesh(new THREE.CylinderGeometry(POST_R, POST_R, GOAL_H, 12), postMat); p.position.set(s * GOAL_HALF_W, GOAL_H / 2, GOAL_Z); scene.add(p); }
-const bar = new THREE.Mesh(new THREE.CylinderGeometry(POST_R, POST_R, GOAL_HALF_W * 2 + 0.12, 12), postMat);
-bar.rotation.z = Math.PI / 2; bar.position.set(0, GOAL_H, GOAL_Z); scene.add(bar);
-const NET_Z = GOAL_Z - 1.6;
+// ---------- world: Dribble Kings city stadium ----------
+const TH = { sky: ['#3f86dc', '#cfe3fb'], fog: '#c2d7ee', g1: '#329a45', g2: '#2a883b', ring: '#2a6a3a', floor: '#3a3f4a' };
+const PW = 68, DKZ = 52.5, GW = GOAL_HALF_W * 2, PRAD = POST_R, NET_D = 2.0, NET_Z = GOAL_Z - NET_D;
 {
-  const pts = [];
-  for (let x = -GOAL_HALF_W; x <= GOAL_HALF_W + 0.001; x += 0.305) pts.push(x, 0, NET_Z, x, GOAL_H, NET_Z, x, GOAL_H, NET_Z, x, GOAL_H, GOAL_Z);
-  for (let y = 0; y <= GOAL_H + 0.001; y += 0.305) pts.push(-GOAL_HALF_W, y, NET_Z, GOAL_HALF_W, y, NET_Z);
-  for (const s of [-1, 1]) for (let y = 0; y <= GOAL_H + 0.001; y += 0.305) pts.push(s * GOAL_HALF_W, y, GOAL_Z, s * GOAL_HALF_W, y, NET_Z);
-  const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-  scene.add(new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.4 })));
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(520, 24, 16), new THREE.MeshBasicMaterial({ side: THREE.BackSide, fog: false, map: canvasTex(4, 256, (c, w, h) => { const g = c.createLinearGradient(0, 0, 0, h); g.addColorStop(0, TH.sky[0]); g.addColorStop(.5, TH.sky[1]); g.addColorStop(1, TH.fog); c.fillStyle = g; c.fillRect(0, 0, w, h); }) }));
+  scene.add(sky);
 }
+const W = new THREE.Group(); W.position.z = GOAL_Z + DKZ; scene.add(W);     // full pitch; the near goal lands on GOAL_Z
+const netTex = canvasTex(32, 32, (c, w, h) => { c.clearRect(0, 0, w, h); c.strokeStyle = 'rgba(255,255,255,1)'; c.lineWidth = 2.5; c.strokeRect(0, 0, w, h); });
+{
+  const plane = (w, h, mat, y) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat); m.rotation.x = -Math.PI / 2; m.position.y = y; W.add(m); return m; };
+  plane(900, 900, ML(TH.floor), -.12); plane(PW + 22, DKZ * 2 + 30, ML(TH.ring), -.08);
+  const gt = canvasTex(128, 512, (c, w, h) => { c.fillStyle = TH.g1; c.fillRect(0, 0, w, h / 2); c.fillStyle = TH.g2; c.fillRect(0, h / 2, w, h / 2); for (let i = 0; i < 9000; i++) { c.fillStyle = Math.random() < .5 ? 'rgba(0,0,0,.08)' : 'rgba(255,255,255,.06)'; c.fillRect(Math.random() * w, Math.random() * h, 1, 2 + Math.random() * 2); } }, [10, 10]);
+  plane(PW + 6, DKZ * 2 + 8, new THREE.MeshLambertMaterial({ map: gt }), 0);
+  const lm = new THREE.MeshLambertMaterial({ color: lin('#f6f6f6') }), lw = .12;
+  const ln = (x, z, w, l) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, l), lm); m.rotation.x = -Math.PI / 2; m.position.set(x, .012, z); W.add(m); };
+  const ring = (r1, r2, x, z, ts, tl) => { const m = new THREE.Mesh(new THREE.RingGeometry(r1, r2, 64, 1, ts, tl), lm); m.rotation.x = -Math.PI / 2; m.position.set(x, .012, z); W.add(m); };
+  ln(-PW / 2, 0, lw, DKZ * 2); ln(PW / 2, 0, lw, DKZ * 2); ln(0, 0, PW, lw); ring(9.09, 9.21, 0, 0, 0, Math.PI * 2); ring(0, .2, 0, 0, 0, Math.PI * 2);
+  const wm = ML('#ffffff');
+  const makeGoal = (z, o) => {
+    const g = new THREE.Group(), hw = GW / 2 + PRAD;
+    for (const k of [-1, 1]) { const p = new THREE.Mesh(new THREE.CylinderGeometry(PRAD, PRAD, GOAL_H + PRAD, 12), wm); p.position.set(k * hw, (GOAL_H + PRAD) / 2, 0); g.add(p); }
+    const cb = new THREE.Mesh(new THREE.CylinderGeometry(PRAD, PRAD, GW + PRAD * 4, 12), wm); cb.rotation.z = Math.PI / 2; cb.position.y = GOAL_H + PRAD; g.add(cb);
+    const d = NET_D, nm = (rx, ry) => new THREE.MeshBasicMaterial({ map: repTex(netTex, rx, ry), transparent: true, side: THREE.DoubleSide, depthWrite: false, opacity: .8, color: lin('#eeeeee') });
+    const bk = new THREE.Mesh(new THREE.PlaneGeometry(GW, GOAL_H), nm(46, 16)); bk.position.set(0, GOAL_H / 2, o * d); g.add(bk);
+    const rf = new THREE.Mesh(new THREE.PlaneGeometry(GW, d), nm(46, 13)); rf.rotation.x = Math.PI / 2; rf.position.set(0, GOAL_H, o * d / 2); g.add(rf);
+    for (const k of [-1, 1]) { const sd = new THREE.Mesh(new THREE.PlaneGeometry(d, GOAL_H), nm(13, 16)); sd.rotation.y = Math.PI / 2; sd.position.set(k * GW / 2, GOAL_H / 2, o * d / 2); g.add(sd); }
+    for (const k of [-1, 1]) { const bar = new THREE.Mesh(new THREE.CylinderGeometry(.03, .03, d, 6), wm); bar.rotation.x = Math.PI / 2; bar.position.set(k * hw, .03, o * d / 2); g.add(bar); }
+    const bb = new THREE.Mesh(new THREE.CylinderGeometry(.03, .03, GW, 6), wm); bb.rotation.z = Math.PI / 2; bb.position.set(0, .03, o * d); g.add(bb);
+    g.position.z = z; W.add(g);
+  };
+  for (const s of [-1, 1]) {
+    const gz = s * DKZ; ln(0, gz, PW + lw, lw); ln(-20.16, gz - s * 8.25, lw, 16.5); ln(20.16, gz - s * 8.25, lw, 16.5); ln(0, gz - s * 16.5, 40.44, lw); ln(-9.16, gz - s * 2.75, lw, 5.5); ln(9.16, gz - s * 2.75, lw, 5.5); ln(0, gz - s * 5.5, 18.44, lw);
+    ring(0, .2, 0, gz - s * 11, 0, Math.PI * 2); ring(9.09, 9.21, 0, gz - s * 11, (s < 0 ? -Math.PI / 2 : Math.PI / 2) - .927, 1.854); makeGoal(gz, s);
+  }
+  // stands, ad boards, floodlight towers
+  const crowd = canvasTex(128, 64, (c, w, h) => { c.fillStyle = '#3a4150'; c.fillRect(0, 0, w, h); const pal = ['#ffffff', '#ffd23f', '#ff6b6b', '#4fc3f7', '#1e1e1e', '#d1d5db', '#e11d2e']; for (let y = 2; y < h; y += 8) for (let x = 1; x < w; x += 5) if (Math.random() < .85) { c.fillStyle = pick(pal); c.fillRect(x + rand(-1, 1), y + rand(-1, 1), 3.5, 5); } });
+  const cm = (rx, ry) => new THREE.MeshLambertMaterial({ map: repTex(crowd, rx, ry) });
+  for (const s of [-1, 1]) { const m = cm(1, 22); for (let k = 0; k < 9; k++) { const b = new THREE.Mesh(new THREE.BoxGeometry(3, 1.8, DKZ * 2 + 24), m); b.position.set(s * (PW / 2 + 6 + k * 3), .9 + k * 1.8, 0); W.add(b); } }
+  for (const s of [-1, 1]) { const m = cm(14, 1); for (let k = 0; k < 9; k++) { const b = new THREE.Mesh(new THREE.BoxGeometry(PW + 30 + k * 6, 1.8, 3), m); b.position.set(0, .9 + k * 1.8, s * (DKZ + 7 + k * 3)); W.add(b); } }
+  const ad = canvasTex(512, 64, (c, w, h) => { const g = c.createLinearGradient(0, 0, w, 0); g.addColorStop(0, '#0d2e6e'); g.addColorStop(1, '#1d74cc'); c.fillStyle = g; c.fillRect(0, 0, w, h); c.fillStyle = '#fff'; c.font = '900 34px Arial Black,Arial'; c.textBaseline = 'middle'; c.fillText('DRIBBLE KINGS  •  VR  •  ', 10, 34); });
+  for (const s of [-1, 1]) {
+    const a1 = new THREE.Mesh(new THREE.BoxGeometry(.15, .9, DKZ * 2), new THREE.MeshBasicMaterial({ map: repTex(ad, 14, 1) })); a1.position.set(s * (PW / 2 + 2), .45, 0); W.add(a1);
+    const a2 = new THREE.Mesh(new THREE.BoxGeometry(PW, .9, .15), new THREE.MeshBasicMaterial({ map: repTex(ad, 6, 1) })); a2.position.set(0, .45, s * (DKZ + 3.5)); W.add(a2);
+  }
+  const lampM = new THREE.MeshBasicMaterial({ color: lin('#fffbe6') });
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) { const tw = new THREE.Mesh(new THREE.CylinderGeometry(.6, .9, 48, 8), ML('#9aa3ad')); tw.position.set(sx * (PW / 2 + 40), 24, sz * (DKZ + 30)); W.add(tw); const hd = new THREE.Mesh(new THREE.BoxGeometry(9, 5, 1), lampM); hd.position.set(sx * (PW / 2 + 39), 48, sz * (DKZ + 29)); hd.lookAt(0, 0, 0); W.add(hd); }
+}
+const spotMark = new THREE.Object3D();
+const shMat = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, map: canvasTex(64, 64, (c, w, h) => { const g = c.createRadialGradient(32, 32, 2, 32, 32, 31); g.addColorStop(0, 'rgba(0,0,0,.45)'); g.addColorStop(1, 'rgba(0,0,0,0)'); c.fillStyle = g; c.fillRect(0, 0, w, h); }) });
 
 // ---------- ball ----------
-function ballTexture() {
-  const c = document.createElement('canvas'); c.width = 256; c.height = 128;
-  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 256, 128); g.fillStyle = '#111';
-  for (const [x, y] of [[20, 30], [84, 30], [148, 30], [212, 30], [52, 64], [116, 64], [180, 64], [244, 64], [20, 98], [84, 98], [148, 98], [212, 98]]) { g.beginPath(); g.arc(x, y, 13, 0, Math.PI * 2); g.fill(); }
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
-}
-const ball = new THREE.Mesh(new THREE.SphereGeometry(R, 24, 16), new THREE.MeshLambertMaterial({ map: ballTexture() }));
+function ballTex(b) { return canvasTex(256, 128, (c, w, h) => { c.fillStyle = b.m; c.fillRect(0, 0, w, h); c.fillStyle = b.p; const pts = [[32, 64], [96, 30], [96, 98], [160, 64], [224, 30], [224, 98], [0, 64], [256, 64], [128, 8], [128, 120], [64, 6], [192, 122], [64, 122], [192, 6]]; for (const [x, y] of pts) { c.beginPath(); for (let i = 0; i < 5; i++) { const a = -Math.PI / 2 + i * 2 * Math.PI / 5; c.lineTo(x + Math.cos(a) * 15, y + Math.sin(a) * 13); } c.closePath(); c.fill(); } noiseFill(c, w, h, 600, .05); }); }
+const ball = new THREE.Mesh(new THREE.SphereGeometry(R, 24, 18), new THREE.MeshStandardMaterial({ map: ballTex({ m: '#ffffff', p: '#111111' }), roughness: .45 }));
 scene.add(ball);
-const shadow = new THREE.Mesh(new THREE.CircleGeometry(R * 1.1, 16), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35 }));
+const shadow = new THREE.Mesh(new THREE.PlaneGeometry(.34, .34), shMat);
 shadow.rotation.x = -Math.PI / 2; scene.add(shadow);
 const vel = new THREE.Vector3();
 
@@ -150,26 +159,83 @@ function physStep(p, v, h, sp) {   // shared by the real ball and the keeper's p
   }
 }
 
-// ---------- keeper ----------
-const keeper = new THREE.Group();
-{
-  const kit = new THREE.MeshLambertMaterial({ color: 0xf2c200 });
-  const skin = new THREE.MeshLambertMaterial({ color: 0xc68a5e });
-  const dark = new THREE.MeshLambertMaterial({ color: 0x15151c });
-  const glove = new THREE.MeshLambertMaterial({ color: 0x2ee66b });
-  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.2, 0.42, 4, 10), kit); torso.position.y = 0.2;
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.13, 14, 10), skin); head.position.y = 0.72;
-  keeper.add(torso, head);
-  for (const s of [-1, 1]) {
-    const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.085, 0.62, 4, 8), dark); leg.position.set(s * 0.12, -0.55, 0); keeper.add(leg);
-    const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.5, 4, 8), kit); arm.position.set(s * 0.27, 0.62, 0); arm.rotation.z = -s * 0.25; keeper.add(arm);
-    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.1, 10, 8), glove); hand.position.set(s * 0.36, 0.93, 0); keeper.add(hand);
-  }
+// ---------- keeper: Dribble Kings player model ----------
+function lathe(pts, seg, ps) { return new THREE.LatheGeometry(pts.map(p => new THREE.Vector2(p[0], p[1])), seg || 14, ps || 0); }
+function deformHead(g) { const p = g.attributes.position; for (let i = 0; i < p.count; i++) { let x = p.getX(i), y = p.getY(i), z = p.getZ(i); y *= 1.13; if (y < 0) { const f = 1 - Math.min(.3, -y * 2.1); x *= f; z *= z > 0 ? 1 - Math.min(.22, -y * 1.1) : f; } if (z < 0) z *= 1.07; p.setXYZ(i, x, y, z); } g.computeVertexNormals(); return g; }
+function kitTex(o) { return canvasTex(512, 256, (c, w, h) => { c.fillStyle = o.c1; c.fillRect(0, 0, w, h); c.fillStyle = 'rgba(255,255,255,.045)'; for (let x = 0; x < w; x += 9) c.fillRect(x, 0, 3, h); noiseFill(c, w, h, 5000, .05);
+  const sh = c.createLinearGradient(0, 0, 0, h); sh.addColorStop(0, 'rgba(0,0,0,.12)'); sh.addColorStop(.25, 'rgba(0,0,0,0)'); sh.addColorStop(1, 'rgba(0,0,0,.08)'); c.fillStyle = sh; c.fillRect(0, 0, w, h);
+  c.fillStyle = o.c2; c.fillRect(0, 44, 10, h); c.fillRect(w - 10, 44, 10, h); c.fillRect(251, 44, 10, h); c.fillRect(0, 0, w, 7);
+  c.beginPath(); c.moveTo(384 - 34, 0); c.lineTo(384, 32); c.lineTo(384 + 34, 0); c.lineTo(384 + 24, 0); c.lineTo(384, 20); c.lineTo(384 - 24, 0); c.closePath(); c.fill();
+  c.textAlign = 'center'; c.textBaseline = 'middle'; c.lineJoin = 'round';
+  c.font = '900 118px Arial Black,Arial'; c.lineWidth = 8; c.strokeStyle = 'rgba(0,0,0,.35)'; c.strokeText(String(o.num), 128, 142); c.fillStyle = o.c2; c.fillText(String(o.num), 128, 142);
+  c.font = '900 34px Arial Black,Arial'; c.fillText(String(o.num), 346, 80);
+  c.fillStyle = o.c2; c.font = '900 21px Arial Black,Arial'; c.fillText('DRIBBLE KINGS', 384, 128, 140); }); }
+function shortsTex(o) { return canvasTex(128, 64, (c, w, h) => { c.fillStyle = o.shorts; c.fillRect(0, 0, w, h); noiseFill(c, w, h, 700, .05); c.fillStyle = o.c2; c.fillRect(28, 0, 5, h); c.fillRect(92, 0, 5, h); c.fillRect(0, 0, w, 4); }); }
+function sockTex(o) { return canvasTex(64, 64, (c, w, h) => { c.fillStyle = o.socks; c.fillRect(0, 0, w, h); noiseFill(c, w, h, 300, .05); c.fillStyle = o.c2; c.fillRect(0, 5, w, 5); c.fillRect(0, 13, w, 3); }); }
+function bootGeo() { const s = new THREE.Shape(); s.moveTo(-.075, 0); s.lineTo(.16, 0); s.quadraticCurveTo(.205, .002, .2, .035); s.quadraticCurveTo(.19, .068, .1, .078); s.lineTo(.02, .095); s.lineTo(-.06, .1); s.quadraticCurveTo(-.088, .09, -.083, .04); s.lineTo(-.075, 0);
+  const g = new THREE.ExtrudeGeometry(s, { depth: .07, bevelEnabled: true, bevelThickness: .012, bevelSize: .01, bevelSegments: 2, curveSegments: 6 }); g.rotateY(-Math.PI / 2); g.translate(.035, 0, 0); return g; }
+function makePlayer(o) {
+  const root = new THREE.Group(), body = new THREE.Group(); root.add(body);
+  const mSk = MS(o.skin, .6), mJ = new THREE.MeshStandardMaterial({ map: kitTex(o), roughness: .85 }), mSh = new THREE.MeshStandardMaterial({ map: shortsTex(o), roughness: .8 }), mSo = new THREE.MeshStandardMaterial({ map: sockTex(o), roughness: .85 });
+  const mB = MS(o.boots, .3, .15), mSole = MS(o.sole, .6), mH = MS(o.hairC, .95), mDk = MS('#141414', .4), mLip = MS(shade(o.skin, -.12), .6), mG = o.gloves ? MS(o.gloves, .7) : null, ls = !!o.gloves;
+  const add = (par, geo, mat) => { const m = new THREE.Mesh(geo, mat); par.add(m); return m; };
+  const pelvis = new THREE.Group(); pelvis.position.y = .95; body.add(pelvis);
+  add(pelvis, lathe([[.168, -.14], [.178, -.07], [.173, 0], [.16, .07], [.152, .1]], 16), mSh).scale.z = .75;
+  const leg = s => { const th = new THREE.Group(); th.position.set(.092 * s, -.02, 0); pelvis.add(th);
+    add(th, lathe([[.099, -.2], [.103, -.1], [.1, 0], [.088, .05]], 12), mSh); add(th, lathe([[.06, -.44], [.072, -.34], [.083, -.2], [.088, -.08], [.085, 0]], 12), mSk);
+    const kn = new THREE.Group(); kn.position.y = -.44; th.add(kn); add(kn, new THREE.SphereGeometry(.058, 10, 8), mSk);
+    add(kn, lathe([[.036, -.41], [.04, -.36], [.055, -.24], [.063, -.13], [.058, -.03], [.055, 0]], 12), mSk);
+    add(kn, lathe([[.046, -.415], [.049, -.34], [.063, -.22], [.069, -.12], [.065, -.05], [.063, -.035]], 12), mSo);
+    const an = new THREE.Group(); an.position.y = -.42; kn.add(an); add(an, bootGeo(), mB).position.y = -.073;
+    add(an, new THREE.BoxGeometry(.085, .016, .255), mSole).position.set(0, -.076, .055); return { th, kn, an }; };
+  const LL = leg(1), LR = leg(-1);
+  const spine = new THREE.Group(); spine.position.y = .07; pelvis.add(spine);
+  add(spine, lathe([[.16, -.06], [.155, 0], [.158, .06], [.167, .15], [.181, .24], [.193, .32], [.198, .38], [.19, .43], [.166, .48], [.11, .515], [.06, .53]], 22, Math.PI / 2), mJ).scale.z = .63;
+  add(spine, new THREE.CylinderGeometry(.052, .058, .13, 10), mSk).position.y = .55;
+  const head = new THREE.Group(); head.position.y = .655; spine.add(head);
+  add(head, deformHead(new THREE.SphereGeometry(.105, 22, 18)), mSk);
+  { const h = new THREE.Mesh(deformHead(new THREE.SphereGeometry(.112, 20, 12, 0, Math.PI * 2, 0, Math.PI * .5)), mH); h.rotation.x = -.42; h.position.set(0, .008, -.004); head.add(h); }
+  for (const s of [-1, 1]) { add(head, new THREE.SphereGeometry(.0105, 8, 6), mDk).position.set(.034 * s, .022, .094);
+    const br = add(head, new THREE.BoxGeometry(.032, .007, .012), mH); br.position.set(.035 * s, .047, .097); br.rotation.z = -.12 * s;
+    const ear = add(head, new THREE.SphereGeometry(.03, 8, 6), mSk); ear.scale.set(.35, 1, .7); ear.position.set(.104 * s, .005, -.005); }
+  const nose = add(head, new THREE.ConeGeometry(.017, .045, 6), mSk); nose.rotation.x = Math.PI / 2; nose.position.set(0, 0, .112);
+  add(head, new THREE.BoxGeometry(.034, .007, .008), mLip).position.set(0, -.047, .094);
+  const arm = s => { const a = new THREE.Group(); a.position.set(.205 * s, .445, 0); spine.add(a); add(a, new THREE.SphereGeometry(.07, 12, 10), mJ).scale.set(1, .9, .95);
+    add(a, lathe([[.064, -.17], [.069, -.09], [.072, 0]], 12), mJ); add(a, lathe([[.043, -.29], [.05, -.2], [.057, -.12], [.053, -.02]], 12), ls ? mJ : mSk);
+    const el = new THREE.Group(); el.position.y = -.29; a.add(el); add(el, new THREE.SphereGeometry(.045, 8, 6), ls ? mJ : mSk); add(el, lathe([[.031, -.25], [.036, -.19], [.046, -.08], [.045, 0]], 10), ls ? mJ : mSk);
+    const hd = add(el, new THREE.SphereGeometry(ls ? .062 : .045, 10, 8), ls ? mG : mSk); hd.position.y = -.285; hd.scale.set(ls ? 1 : .75, 1.15, ls ? .62 : .5); return { a, el, hd }; };
+  const AL = arm(1), AR = arm(-1);
+  return { root, j: { body, pelvis, spine, head, thL: LL.th, knL: LL.kn, anL: LL.an, thR: LR.th, knR: LR.kn, anR: LR.an, shL: AL.a, elL: AL.el, shR: AR.a, elR: AR.el } };
 }
-scene.add(keeper);
-const K = { x: 0, y: KEEPER_HALF, ang: 0, target: 0, py: 1, react: 0.3, speed: 3.2, active: false };
-function resetKeeper() { K.x = 0; K.y = KEEPER_HALF; K.ang = 0; K.active = false; poseKeeper(); }
-function poseKeeper() { keeper.position.set(K.x, K.y, KEEPER_Z); keeper.rotation.z = -K.ang; }
+function basePose() { return { hy: .95, hx: 0, hz: 0, hw: 0, sx: .04, sy: 0, sz: 0, nx: 0, ny: 0, lx: 0, ly: 0, lz: .04, lk: .06, la: 0, rx: 0, ry: 0, rz: -.04, rk: .06, ra: 0, alx: .05, aly: 0, alz: .14, ale: -.18, arx: .05, ary: 0, arz: -.14, are: -.18 }; }
+const kp = makePlayer({ c1: '#facc15', c2: '#1f2937', shorts: '#1f2937', socks: '#facc15', boots: '#111111', sole: '#e9e9e9', skin: '#c68642', hairC: '#16100a', num: 1, gloves: '#f4f4f4' });
+scene.add(kp.root);
+const kShadow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), shMat); kShadow.rotation.x = -Math.PI / 2; kShadow.position.y = .016; scene.add(kShadow);
+const K = { x: 0, y: KEEPER_HALF, ang: 0, target: 0, py: 1, react: 0.3, speed: 3.2, active: false, started: false };
+const kPose = basePose();
+function resetKeeper() { K.x = 0; K.y = KEEPER_HALF; K.ang = 0; K.active = false; K.started = false; }
+function poseKeeper() {}
+function keeperTargetPose() {
+  const P = basePose(), t = performance.now() / 1000;
+  if (!K.started) {                                   // set, on his toes, watching the ball
+    P.hy = .84 + .008 * Math.sin(t * 5); P.sx = .3; P.lx = P.rx = -.36; P.lk = P.rk = .72; P.la = P.ra = -.25; P.lz = .27; P.rz = -.27; P.alx = P.arx = -.85; P.alz = .38; P.arz = -.38; P.ale = P.are = -.55;
+    P.ny = clamp(Math.atan2(ball.position.x - K.x, ball.position.z - KEEPER_Z), -.9, .9) * .6; P.nx = .18;
+  } else {                                            // dive / jump, driven by the same numbers the save check uses
+    const e = clamp(Math.abs(K.ang) / 1.3, 0, 1), up = clamp((K.y - KEEPER_HALF) / .6, 0, 1), a = Math.max(e, up);
+    P.hz = -K.ang; P.hy = K.y - .1 * Math.cos(K.ang);
+    P.alz = lerp(.38, 2.9, a); P.arz = -P.alz; P.ale = P.are = lerp(-.55, -.1, a); P.alx = P.arx = lerp(-.85, -.25, a);
+    P.lk = P.rk = lerp(.72, .35 * e, a); P.lx = P.rx = lerp(-.36, -.2, a); P.la = P.ra = lerp(-.25, 0, a); P.lz = lerp(.27, .04, a); P.rz = -P.lz; P.sx = lerp(.3, .15, a);
+  }
+  return P;
+}
+function animKeeper(dt) {
+  const tp = keeperTargetPose(), k = 1 - Math.exp(-dt * (K.started ? 28 : 12)); for (const key in tp) kPose[key] += (tp[key] - kPose[key]) * k;
+  const j = kp.j, c = kPose;
+  kp.root.position.set(K.x - .1 * Math.sin(K.ang), 0, KEEPER_Z); kShadow.position.x = K.x; kShadow.position.z = KEEPER_Z;
+  j.pelvis.position.y = c.hy; j.pelvis.rotation.set(c.hx, c.hw, c.hz); j.spine.rotation.set(c.sx, c.sy, c.sz); j.head.rotation.set(c.nx, c.ny, 0);
+  j.thL.rotation.set(c.lx, c.ly, c.lz); j.knL.rotation.x = c.lk; j.anL.rotation.x = c.la; j.thR.rotation.set(c.rx, c.ry, c.rz); j.knR.rotation.x = c.rk; j.anR.rotation.x = c.ra;
+  j.shL.rotation.set(c.alx, c.aly, c.alz); j.elL.rotation.x = c.ale; j.shR.rotation.set(c.arx, c.ary, c.arz); j.elR.rotation.x = c.are;
+}
 
 // ---------- scoreboard ----------
 const boardCanvas = document.createElement('canvas'); boardCanvas.width = 1024; boardCanvas.height = 384;
@@ -178,15 +244,16 @@ const board = new THREE.Mesh(new THREE.PlaneGeometry(8, 3), new THREE.MeshBasicM
 board.position.set(0, 5.3, GOAL_Z - 4); board.rotation.x = 0.12; scene.add(board);
 
 // ---------- feet (controllers) ----------
-const bootMat = new THREE.MeshLambertMaterial({ color: 0xff5a1f });
+const sockMat = new THREE.MeshStandardMaterial({ map: sockTex({ socks: '#ff8a00', c2: '#ffd23f' }), roughness: .85 });
 const feet = [];
 for (let i = 0; i < 2; i++) {
   const grip = renderer.xr.getControllerGrip(i); scene.add(grip);
   const ctrl = renderer.xr.getController(i); scene.add(ctrl);
   const boot = new THREE.Group();
-  const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.08, 0.27), bootMat); shoe.position.set(0, 0, -0.04);
-  const ankle = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.055, 0.14, 10), bootMat); ankle.position.set(0, 0.1, 0.06);
-  boot.add(shoe, ankle); boot.visible = false; scene.add(boot);
+  const bm = new THREE.Mesh(bootGeo(), MS('#141414', .3, .15)); bm.rotation.y = Math.PI; bm.position.y = -.045;
+  const sole = new THREE.Mesh(new THREE.BoxGeometry(.085, .016, .255), MS('#e9e9e9', .6)); sole.position.set(0, -.043, -.055);
+  const sock = new THREE.Mesh(lathe([[.046, .05], [.05, .12], [.063, .24], [.069, .34]], 12), sockMat); sock.position.set(0, 0, .035);
+  boot.add(bm, sole, sock); boot.visible = false; scene.add(boot);
   const f = { grip, boot, pos: new THREE.Vector3(), prev: new THREE.Vector3(), v: new THREE.Vector3(), hist: [], source: null, seen: false, q: new THREE.Quaternion(), qCal: null, hCal: 0, fwd: new THREE.Vector3(0, 0, -1), still: 0, peak: 0 };
   ctrl.addEventListener('connected', e => { f.source = e.data; });
   ctrl.addEventListener('disconnected', () => { f.source = null; });
@@ -234,19 +301,19 @@ try { best = parseInt(localStorage.getItem('vrpen-best') || '1', 10) || 1; } cat
 
 function drawBoard() {
   const g = boardCanvas.getContext('2d');
-  g.fillStyle = '#0b0f1a'; g.fillRect(0, 0, 1024, 384);
-  g.strokeStyle = '#ff5a1f'; g.lineWidth = 8; g.strokeRect(4, 4, 1016, 376);
+  const bg = g.createLinearGradient(0, 0, 0, 384); bg.addColorStop(0, '#2f8fe0'); bg.addColorStop(1, '#1a4fa8'); g.fillStyle = bg; g.fillRect(0, 0, 1024, 384);
+  g.strokeStyle = '#9fd3ff'; g.lineWidth = 10; g.strokeRect(4, 4, 1016, 376);
   g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.fillStyle = '#9aa5b8'; g.font = 'bold 38px system-ui, sans-serif';
+  g.fillStyle = '#e8f3ff'; g.font = 'bold 38px "Arial Black", Arial, sans-serif';
   g.fillText('LEVEL', 150, 56); g.fillText('THIS ROUND', 512, 56); g.fillText('GOALS', 874, 56);
-  g.fillStyle = '#fff'; g.font = 'bold 104px system-ui, sans-serif';
+  g.fillStyle = '#fff'; g.font = 'bold 104px "Arial Black", Arial, sans-serif';
   g.fillText(String(level), 150, 148); g.fillText(String(totalGoals), 874, 148);
   for (let i = 0; i < 5; i++) {
     g.beginPath(); g.arc(372 + i * 70, 148, 25, 0, Math.PI * 2);
-    g.fillStyle = i >= kicks.length ? '#2a3142' : (kicks[i] ? '#2ee66b' : '#e0463c'); g.fill();
+    g.fillStyle = i >= kicks.length ? 'rgba(0,0,0,.35)' : (kicks[i] ? '#2ee66b' : '#e0463c'); g.fill();
   }
-  g.fillStyle = '#ffd84a'; g.font = 'bold 62px system-ui, sans-serif'; g.fillText(message, 512, 268);
-  g.fillStyle = '#9aa5b8'; g.font = '32px system-ui, sans-serif'; g.fillText(info || ('BEST LEVEL ' + best), 512, 340);
+  g.fillStyle = '#ffd23f'; g.font = 'bold 58px "Arial Black", Arial, sans-serif'; g.fillText(message, 512, 268);
+  g.fillStyle = '#e8f3ff'; g.font = '32px "Arial Black", Arial, sans-serif'; g.fillText(info || ('BEST LEVEL ' + best), 512, 340);
   boardTex.needsUpdate = true;
 }
 function say(m) { message = m; drawBoard(); }
@@ -307,7 +374,7 @@ function finish(goal, text, sound) {
 
 function updateKeeper(dt) {
   if (!K.active) return;
-  const kt = flightT - K.react; if (kt <= 0) return;
+  const kt = flightT - K.react; if (kt <= 0) return; K.started = true;
   const d = K.target - K.x; K.x += Math.sign(d) * Math.min(Math.abs(d), K.speed * dt);
   const at = Math.abs(K.target);
   const prog = at < 0.01 ? 1 : THREE.MathUtils.clamp(Math.abs(K.x) / at, 0, 1);
@@ -434,7 +501,7 @@ function update(dt) {
     }
     if (phase === 'after') { afterT -= dt; if (afterT <= 0) { placeBall(); if (roundDone && renderer.xr.isPresenting) startCalib(); else say(roundDone ? roundNote : 'KICK THE BALL'); } }
   }
-  shadow.position.set(ball.position.x, 0.012, ball.position.z);
+  shadow.position.set(ball.position.x, 0.017, ball.position.z);
   shadow.scale.setScalar(THREE.MathUtils.clamp(1 - ball.position.y * 0.3, 0.3, 1));
 }
 
@@ -471,7 +538,7 @@ window.addEventListener('resize', () => { if (renderer.xr.isPresenting) return; 
 // ---------- loop ----------
 placeBall(); drawBoard();
 const clock = new THREE.Clock();
-renderer.setAnimationLoop(() => { update(Math.min(clock.getDelta(), 0.05)); renderer.render(scene, camera); });
+renderer.setAnimationLoop(() => { const dt = Math.min(clock.getDelta(), 0.05); update(dt); animKeeper(dt); renderer.render(scene, camera); });
 </script>
 </body>
 </html>
