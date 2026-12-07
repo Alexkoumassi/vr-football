@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>VR Penalty Taker</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #05070d; overflow: hidden; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #fff; }
+  canvas { display: block; touch-action: none; }
+  #overlay { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; text-align: center; padding: 24px; background: rgba(5, 7, 13, .8); z-index: 5; }
+  #overlay h1 { margin: 0; font-size: 40px; letter-spacing: 2px; }
+  #overlay p { margin: 0; max-width: 470px; line-height: 1.45; color: #cfd6e4; }
+  #playFlat { font: inherit; font-size: 17px; padding: 12px 22px; border-radius: 8px; border: 1px solid #fff; background: transparent; color: #fff; cursor: pointer; }
+  #hint { font-size: 14px; color: #9aa5b8; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="overlay">
+  <h1>VR PENALTY TAKER</h1>
+  <p>Strap a controller to each foot (or hold them low in your hands). The ball appears at your feet. Kick it for real: your swing sets the power and direction. No buttons needed.</p>
+  <p id="hint">Press ENTER VR below first, then strap the controllers on. Clear 2 metres around you.</p>
+  <button id="playFlat">Play on this screen instead (swipe to shoot)</button>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+
+// ---------- constants ----------
+const R = 0.11, G = 9.8;
+const GOAL_Z = -11, GOAL_HALF_W = 3.66, GOAL_H = 2.44, POST_R = 0.06;
+const KEEPER_Z = GOAL_Z + 0.35, KEEPER_HALF = 0.95;
+const POWER = 3.0;              // ball speed = foot speed x POWER  (raise it if shots feel weak)
+const MIN_KICK = 0.9;           // foot speed (m/s) needed to count as a kick
+const KICK_REACH = 0.25;        // how close (m, sideways) the controller must pass to the ball
+
+// ---------- renderer / scene ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.xr.enabled = true;
+document.body.appendChild(renderer.domElement);
+document.body.appendChild(VRButton.createButton(renderer));
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x070b18);
+scene.fog = new THREE.Fog(0x070b18, 40, 90);
+const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.05, 140);
+function placeFlatCamera() {
+  const aspect = window.innerWidth / window.innerHeight;
+  camera.aspect = aspect;
+  camera.fov = aspect < 1 ? THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(25)) / aspect)) : 60;
+  camera.position.set(0, 1.6, 1.2); camera.lookAt(0, 1.0, GOAL_Z);
+  camera.updateProjectionMatrix();
+}
+placeFlatCamera();
+
+scene.add(new THREE.HemisphereLight(0xbfd4ff, 0x1a3a1a, 1.1));
+const sun = new THREE.DirectionalLight(0xffffff, 1.4); sun.position.set(4, 12, 4); scene.add(sun);
+
+// ---------- pitch ----------
+function pitchTexture() {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 1024;
+  const g = c.getContext('2d');
+  for (let i = 0; i < 16; i++) { g.fillStyle = i % 2 ? '#2f8a3a' : '#297a33'; g.fillRect(0, i * 64, 256, 64); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+const pitch = new THREE.Mesh(new THREE.PlaneGeometry(70, 80), new THREE.MeshLambertMaterial({ map: pitchTexture() }));
+pitch.rotation.x = -Math.PI / 2; pitch.position.set(0, 0, -5); scene.add(pitch);
+const lineMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+function line(w, d, x, z) { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), lineMat); m.rotation.x = -Math.PI / 2; m.position.set(x, 0.01, z); scene.add(m); }
+line(70, 0.12, 0, GOAL_Z);                                     // goal line
+line(18.32, 0.12, 0, GOAL_Z + 5.5); line(0.12, 5.5, -9.16, GOAL_Z + 2.75); line(0.12, 5.5, 9.16, GOAL_Z + 2.75);       // 6-yard box
+line(40.3, 0.12, 0, GOAL_Z + 16.5); line(0.12, 16.5, -20.15, GOAL_Z + 8.25); line(0.12, 16.5, 20.15, GOAL_Z + 8.25);   // penalty area
+const spotMark = new THREE.Mesh(new THREE.CircleGeometry(0.11, 20), lineMat);
+spotMark.rotation.x = -Math.PI / 2; spotMark.position.set(0, 0.011, -0.6); scene.add(spotMark);
+
+// ---------- stands and floodlights ----------
+function crowdTexture() {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 128;
+  const g = c.getContext('2d'); g.fillStyle = '#10141f'; g.fillRect(0, 0, 512, 128);
+  const cols = ['#e8e8e8', '#d33', '#39f', '#fc3', '#7c7', '#999'];
+  for (let i = 0; i < 2600; i++) { g.fillStyle = cols[(Math.random() * cols.length) | 0]; g.fillRect(Math.random() * 512, Math.random() * 128, 2, 2); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+const crowdMat = new THREE.MeshBasicMaterial({ map: crowdTexture() });
+function stand(w, x, z, ry) { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, 11), crowdMat); m.position.set(x, 6, z); m.rotation.set(-0.35, ry, 0, 'YXZ'); scene.add(m); }
+stand(80, 0, -30, 0); stand(80, -36, -5, Math.PI / 2); stand(80, 36, -5, -Math.PI / 2); stand(80, 0, 26, Math.PI);
+for (const [x, z] of [[-33, -28], [33, -28], [-33, 22], [33, 22]]) {
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.2, 18), new THREE.MeshBasicMaterial({ color: 0x2a2f3a })); pole.position.set(x, 9, z); scene.add(pole);
+  const lamp = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.6, 0.3), new THREE.MeshBasicMaterial({ color: 0xffffee })); lamp.position.set(x, 18.5, z); lamp.lookAt(0, 0, -5); scene.add(lamp);
+}
+
+// ---------- goal ----------
+const postMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+for (const s of [-1, 1]) { const p = new THREE.Mesh(new THREE.CylinderGeometry(POST_R, POST_R, GOAL_H, 12), postMat); p.position.set(s * GOAL_HALF_W, GOAL_H / 2, GOAL_Z); scene.add(p); }
+const bar = new THREE.Mesh(new THREE.CylinderGeometry(POST_R, POST_R, GOAL_HALF_W * 2 + 0.12, 12), postMat);
+bar.rotation.z = Math.PI / 2; bar.position.set(0, GOAL_H, GOAL_Z); scene.add(bar);
+const NET_Z = GOAL_Z - 1.6;
+{
+  const pts = [];
+  for (let x = -GOAL_HALF_W; x <= GOAL_HALF_W + 0.001; x += 0.305) pts.push(x, 0, NET_Z, x, GOAL_H, NET_Z, x, GOAL_H, NET_Z, x, GOAL_H, GOAL_Z);
+  for (let y = 0; y <= GOAL_H + 0.001; y += 0.305) pts.push(-GOAL_HALF_W, y, NET_Z, GOAL_HALF_W, y, NET_Z);
+  for (const s of [-1, 1]) for (let y = 0; y <= GOAL_H + 0.001; y += 0.305) pts.push(s * GOAL_HALF_W, y, GOAL_Z, s * GOAL_HALF_W, y, NET_Z);
+  const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+  scene.add(new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.4 })));
+}
+
+// ---------- ball ----------
+function ballTexture() {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 128;
+  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 256, 128); g.fillStyle = '#111';
+  for (const [x, y] of [[20, 30], [84, 30], [148, 30], [212, 30], [52, 64], [116, 64], [180, 64], [244, 64], [20, 98], [84, 98], [148, 98], [212, 98]]) { g.beginPath(); g.arc(x, y, 13, 0, Math.PI * 2); g.fill(); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+const ball = new THREE.Mesh(new THREE.SphereGeometry(R, 24, 16), new THREE.MeshLambertMaterial({ map: ballTexture() }));
+scene.add(ball);
+const shadow = new THREE.Mesh(new THREE.CircleGeometry(R * 1.1, 16), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35 }));
+shadow.rotation.x = -Math.PI / 2; scene.add(shadow);
+const vel = new THREE.Vector3();
+
+function physStep(p, v, h) {       // shared by the real ball and the keeper's prediction
+  v.y -= G * h; p.addScaledVector(v, h);
+  if (p.y < R) {
+    p.y = R;
+    if (v.y < -0.8) { v.y = -v.y * 0.55; v.x *= 0.92; v.z *= 0.92; }
+    else { v.y = 0; const f = Math.max(0, 1 - 0.5 * h); v.x *= f; v.z *= f; }
+  }
+}
+
+// ---------- keeper ----------
+const keeper = new THREE.Group();
+{
+  const kit = new THREE.MeshLambertMaterial({ color: 0xf2c200 });
+  const skin = new THREE.MeshLambertMaterial({ color: 0xc68a5e });
+  const dark = new THREE.MeshLambertMaterial({ color: 0x15151c });
+  const glove = new THREE.MeshLambertMaterial({ color: 0x2ee66b });
+  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.2, 0.42, 4, 10), kit); torso.position.y = 0.2;
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.13, 14, 10), skin); head.position.y = 0.72;
+  keeper.add(torso, head);
+  for (const s of [-1, 1]) {
+    const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.085, 0.62, 4, 8), dark); leg.position.set(s * 0.12, -0.55, 0); keeper.add(leg);
+    const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.5, 4, 8), kit); arm.position.set(s * 0.27, 0.62, 0); arm.rotation.z = -s * 0.25; keeper.add(arm);
+    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.1, 10, 8), glove); hand.position.set(s * 0.36, 0.93, 0); keeper.add(hand);
+  }
+}
+scene.add(keeper);
+const K = { x: 0, y: KEEPER_HALF, ang: 0, target: 0, py: 1, react: 0.3, speed: 3.2, active: false };
+function resetKeeper() { K.x = 0; K.y = KEEPER_HALF; K.ang = 0; K.active = false; poseKeeper(); }
+function poseKeeper() { keeper.position.set(K.x, K.y, KEEPER_Z); keeper.rotation.z = -K.ang; }
+
+// ---------- scoreboard ----------
+const boardCanvas = document.createElement('canvas'); boardCanvas.width = 1024; boardCanvas.height = 384;
+const boardTex = new THREE.CanvasTexture(boardCanvas); boardTex.colorSpace = THREE.SRGBColorSpace;
+const board = new THREE.Mesh(new THREE.PlaneGeometry(8, 3), new THREE.MeshBasicMaterial({ map: boardTex }));
+board.position.set(0, 5.3, GOAL_Z - 4); board.rotation.x = 0.12; scene.add(board);
+
+// ---------- feet (controllers) ----------
+const bootMat = new THREE.MeshLambertMaterial({ color: 0xff5a1f });
+const feet = [];
+for (let i = 0; i < 2; i++) {
+  const grip = renderer.xr.getControllerGrip(i); scene.add(grip);
+  const ctrl = renderer.xr.getController(i); scene.add(ctrl);
+  const boot = new THREE.Group();
+  const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.08, 0.27), bootMat); shoe.position.set(0, 0, -0.04);
+  const ankle = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.055, 0.14, 10), bootMat); ankle.position.set(0, 0.1, 0.06);
+  boot.add(shoe, ankle); boot.visible = false; scene.add(boot);
+  const f = { grip, boot, pos: new THREE.Vector3(), prev: new THREE.Vector3(), v: new THREE.Vector3(), hist: [], source: null, seen: false };
+  ctrl.addEventListener('connected', e => { f.source = e.data; });
+  ctrl.addEventListener('disconnected', () => { f.source = null; });
+  feet.push(f);
+}
+function buzz(f, strength, ms) { try { const a = f.source && f.source.gamepad && f.source.gamepad.hapticActuators; if (a && a[0]) a[0].pulse(strength, ms); } catch (e) {} }
+
+// ---------- sound ----------
+let actx = null;
+function audio() { try { if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)(); if (actx.state === 'suspended') actx.resume(); } catch (e) { actx = null; } }
+function tone(f0, f1, dur, type, vol) {
+  if (!actx) return;
+  const o = actx.createOscillator(), g = actx.createGain(), t = actx.currentTime;
+  o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(Math.max(f1, 1), t + dur);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  o.connect(g).connect(actx.destination); o.start(t); o.stop(t + dur);
+}
+function crowd(vol, dur, freq) {
+  if (!actx) return;
+  const n = Math.floor(actx.sampleRate * dur), buf = actx.createBuffer(1, n, actx.sampleRate), d = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
+  const src = actx.createBufferSource(); src.buffer = buf;
+  const bp = actx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = freq; bp.Q.value = 0.7;
+  const g = actx.createGain(), t = actx.currentTime;
+  g.gain.setValueAtTime(0.001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.2); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  src.connect(bp).connect(g).connect(actx.destination); src.start(t);
+}
+const sfx = {
+  kick: p => tone(190, 45, 0.16, 'sine', 0.4 + 0.5 * p),
+  goal: () => { crowd(0.9, 2.2, 1100); tone(660, 660, 0.12, 'triangle', 0.2); setTimeout(() => tone(990, 990, 0.2, 'triangle', 0.2), 120); },
+  saved: () => { crowd(0.35, 1.2, 500); tone(300, 180, 0.3, 'square', 0.12); },
+  miss: () => crowd(0.3, 1.3, 380),
+  post: () => tone(900, 700, 0.25, 'triangle', 0.4),
+  level: () => { tone(440, 440, 0.1, 'triangle', 0.25); setTimeout(() => tone(660, 660, 0.1, 'triangle', 0.25), 110); setTimeout(() => tone(880, 880, 0.18, 'triangle', 0.25), 220); }
+};
+
+// ---------- game state ----------
+let phase = 'ready';              // ready | flight | after
+let kicks = [];                   // results of this round: true = goal
+let level = 1, totalGoals = 0, best = 1, flightT = 0, afterT = 0, resolved = false, roundDone = false;
+let message = 'KICK THE BALL';
+let roundNote = '';
+try { best = parseInt(localStorage.getItem('vrpen-best') || '1', 10) || 1; } catch (e) {}
+
+function drawBoard() {
+  const g = boardCanvas.getContext('2d');
+  g.fillStyle = '#0b0f1a'; g.fillRect(0, 0, 1024, 384);
+  g.strokeStyle = '#ff5a1f'; g.lineWidth = 8; g.strokeRect(4, 4, 1016, 376);
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillStyle = '#9aa5b8'; g.font = 'bold 38px system-ui, sans-serif';
+  g.fillText('LEVEL', 150, 56); g.fillText('THIS ROUND', 512, 56); g.fillText('GOALS', 874, 56);
+  g.fillStyle = '#fff'; g.font = 'bold 104px system-ui, sans-serif';
+  g.fillText(String(level), 150, 148); g.fillText(String(totalGoals), 874, 148);
+  for (let i = 0; i < 5; i++) {
+    g.beginPath(); g.arc(372 + i * 70, 148, 25, 0, Math.PI * 2);
+    g.fillStyle = i >= kicks.length ? '#2a3142' : (kicks[i] ? '#2ee66b' : '#e0463c'); g.fill();
+  }
+  g.fillStyle = '#ffd84a'; g.font = 'bold 62px system-ui, sans-serif'; g.fillText(message, 512, 268);
+  g.fillStyle = '#9aa5b8'; g.font = '32px system-ui, sans-serif'; g.fillText('BEST LEVEL ' + best, 512, 340);
+  boardTex.needsUpdate = true;
+}
+function say(m) { message = m; drawBoard(); }
+
+const head = new THREE.Vector3(), tmp = new THREE.Vector3(), tmp2 = new THREE.Vector3();
+function placeBall() {
+  if (renderer.xr.isPresenting) {
+    camera.getWorldPosition(head);            // put the ball just in front of wherever the player stands
+    ball.position.set(THREE.MathUtils.clamp(head.x, -0.8, 0.8), R, THREE.MathUtils.clamp(head.z, -0.8, 0.8) - 0.6);
+  } else ball.position.set(0, R, -2.5);
+  spotMark.position.set(ball.position.x, 0.011, ball.position.z);
+  vel.set(0, 0, 0); ball.rotation.set(0, 0, 0);
+  resetKeeper(); phase = 'ready'; resolved = false;
+}
+
+function predict() {
+  const p = ball.position.clone(), v = vel.clone(); let t = 0; const h = 1 / 120;
+  while (t < 4) { physStep(p, v, h); t += h; if (p.z <= KEEPER_Z) return { x: p.x, y: p.y, t }; }
+  return null;
+}
+function randn() { return (Math.random() + Math.random() + Math.random() - 1.5) * 1.15; }
+
+function launch(power01, foot) {
+  if (roundDone) { kicks = []; roundDone = false; }
+  phase = 'flight'; flightT = 0; resolved = false;
+  sfx.kick(power01); if (foot) buzz(foot, 1, 120);
+  say('');
+  const pr = predict();
+  K.react = Math.max(0.12, 0.32 - 0.03 * (level - 1));
+  K.speed = Math.min(6.5, 3.2 + 0.45 * (level - 1));
+  K.active = !!pr;
+  if (pr) {
+    let tx = pr.x + randn() * Math.max(0.15, 0.7 - 0.1 * (level - 1));
+    if (Math.abs(pr.x) > 0.8 && Math.random() < Math.max(0.05, 0.3 - 0.05 * (level - 1))) tx = -pr.x;   // dives the wrong way
+    K.target = THREE.MathUtils.clamp(tx, -3.3, 3.3); K.py = pr.y;
+  }
+}
+
+function finish(goal, text, sound) {
+  resolved = true; kicks.push(goal); if (goal) totalGoals++;
+  sound(); phase = 'after'; afterT = 2.3;
+  if (kicks.length >= 5) {
+    roundDone = true;
+    const n = kicks.filter(Boolean).length;
+    if (n >= 3) { level++; if (level > best) { best = level; try { localStorage.setItem('vrpen-best', String(best)); } catch (e) {} } setTimeout(sfx.level, 900); roundNote = n + '/5 - KICK FOR LEVEL ' + level; say(text + '  ' + n + '/5  LEVEL UP!'); }
+    else { roundNote = n + '/5 - KICK TO RETRY'; say(text + '  ' + n + '/5'); }
+  } else say(text);
+}
+
+function updateKeeper(dt) {
+  if (!K.active) return;
+  const kt = flightT - K.react; if (kt <= 0) return;
+  const d = K.target - K.x; K.x += Math.sign(d) * Math.min(Math.abs(d), K.speed * dt);
+  const at = Math.abs(K.target);
+  const prog = at < 0.01 ? 1 : THREE.MathUtils.clamp(Math.abs(K.x) / at, 0, 1);
+  const dive = THREE.MathUtils.clamp(at / 1.4, 0, 1) * prog;
+  const up = THREE.MathUtils.clamp(kt / 0.25, 0, 1);
+  const standY = KEEPER_HALF + THREE.MathUtils.clamp(K.py - 1.6, 0, 0.6) * up;
+  K.y = THREE.MathUtils.lerp(standY, THREE.MathUtils.clamp(K.py, 0.45, 2.0), dive);
+  K.ang = Math.sign(K.target) * dive * 1.3;
+  poseKeeper();
+}
+function keeperTouches() {
+  const dx = Math.sin(K.ang) * KEEPER_HALF, dy = Math.cos(K.ang) * KEEPER_HALF;
+  const ax = K.x - dx, ay = K.y - dy, bx = K.x + dx, by = K.y + dy;
+  const px = ball.position.x, py = ball.position.y;
+  let t = ((px - ax) * (bx - ax) + (py - ay) * (by - ay)) / ((bx - ax) ** 2 + (by - ay) ** 2);
+  t = THREE.MathUtils.clamp(t, 0, 1);
+  const cx = ax + (bx - ax) * t, cy = ay + (by - ay) * t;
+  return Math.hypot(px - cx, py - cy, ball.position.z - KEEPER_Z) < 0.17 + R;
+}
+
+function flightChecks(prevZ) {
+  const p = ball.position;
+  if (keeperTouches()) {
+    vel.z = Math.abs(vel.z) * 0.25; vel.x = (p.x - K.x) * 3 + vel.x * 0.3; vel.y = Math.abs(vel.y) * 0.3 + 1;
+    finish(false, 'SAVED!', sfx.saved); return;
+  }
+  for (const s of [-1, 1]) {            // posts
+    if (p.y < GOAL_H && Math.hypot(p.x - s * GOAL_HALF_W, p.z - GOAL_Z) < POST_R + R) { vel.z = Math.abs(vel.z) * 0.5; vel.x = -s * Math.abs(vel.x) - s; finish(false, 'OFF THE POST!', sfx.post); return; }
+  }
+  if (Math.abs(p.x) < GOAL_HALF_W && Math.hypot(p.y - GOAL_H, p.z - GOAL_Z) < POST_R + R) { vel.z = Math.abs(vel.z) * 0.5; vel.y = Math.abs(vel.y) * 0.5 + 1; finish(false, 'OFF THE BAR!', sfx.post); return; }
+  if (prevZ > GOAL_Z && p.z <= GOAL_Z) {
+    if (Math.abs(p.x) < GOAL_HALF_W && p.y < GOAL_H) finish(true, 'GOAL!', sfx.goal);
+    else finish(false, p.y >= GOAL_H ? 'OVER THE BAR' : 'WIDE', sfx.miss);
+  }
+}
+
+
+function update(dt) {
+  // feet tracking
+  const now = performance.now() / 1000;
+  for (const f of feet) {
+    f.seen = renderer.xr.isPresenting && f.grip.visible;
+    f.boot.visible = f.seen;
+    if (!f.seen) { f.hist.length = 0; continue; }
+    f.prev.copy(f.pos); f.grip.getWorldPosition(f.pos);
+    f.boot.position.set(f.pos.x, Math.max(0.05, f.pos.y - 0.06), f.pos.z);
+    f.hist.push({ p: f.pos.clone(), t: now });
+    while (f.hist.length > 2 && now - f.hist[0].t > 0.08) f.hist.shift();
+    const o = f.hist[0], span = now - o.t;
+    if (span > 0.015) f.v.copy(f.pos).sub(o.p).divideScalar(span); else f.v.set(0, 0, 0);
+  }
+
+  if (phase === 'ready') {
+    for (const f of feet) {
+      if (!f.seen || f.hist.length < 3 || f.pos.y > 0.55) continue;
+      const speed = f.v.length(); if (speed < MIN_KICK) continue;
+      // closest point of this frame's foot path to the ball (sideways distance only)
+      const ax = f.prev.x, az = f.prev.z, bx = f.pos.x, bz = f.pos.z, px = ball.position.x, pz = ball.position.z;
+      const len2 = (bx - ax) ** 2 + (bz - az) ** 2;
+      const t = len2 > 1e-8 ? THREE.MathUtils.clamp(((px - ax) * (bx - ax) + (pz - az) * (bz - az)) / len2, 0, 1) : 1;
+      const cx = ax + (bx - ax) * t, cz = az + (bz - az) * t;
+      if (Math.hypot(px - cx, pz - cz) > KICK_REACH) continue;
+      tmp.set(px - cx, 0, pz - cz);
+      if (tmp.x * f.v.x + tmp.z * f.v.z <= 0) continue;                  // foot must be moving into the ball
+      // direction: mostly the swing, a little from where on the ball you hit it, plus natural lift
+      const horiz = Math.hypot(f.v.x, f.v.z) || 1;
+      tmp2.set(f.v.x / horiz, 0, f.v.z / horiz);
+      if (tmp.lengthSq() > 1e-6) tmp2.addScaledVector(tmp.normalize(), 0.3).normalize();
+      const lift = 0.25 + Math.max(0, f.v.y / speed) * 0.6;
+      tmp2.y = lift; tmp2.normalize();
+      const ballSpeed = THREE.MathUtils.clamp(speed * POWER, 4, 30);
+      vel.copy(tmp2).multiplyScalar(ballSpeed);
+      launch(THREE.MathUtils.clamp(ballSpeed / 25, 0, 1), f);
+      break;
+    }
+  } else {
+    flightT += dt;
+    const steps = 6, h = dt / steps;
+    for (let i = 0; i < steps; i++) {
+      const prevZ = ball.position.z;
+      physStep(ball.position, vel, h);
+      if (phase === 'flight' && !resolved) flightChecks(prevZ);
+      // net
+      const p = ball.position;
+      if (p.z < GOAL_Z && Math.abs(p.x) < GOAL_HALF_W + 0.2 && p.y < GOAL_H + 0.2 && kicks[kicks.length - 1] === true && resolved) {
+        if (p.z < NET_Z + R) { p.z = NET_Z + R; vel.z = 0; vel.x *= 0.4; vel.y *= 0.6; }
+        if (Math.abs(p.x) > GOAL_HALF_W - R) { p.x = Math.sign(p.x) * (GOAL_HALF_W - R); vel.x = 0; }
+      }
+    }
+    updateKeeper(dt);
+    ball.rotation.x += vel.z * dt * 4; ball.rotation.z -= vel.x * dt * 4;
+    if (phase === 'flight' && !resolved) {
+      const slow = Math.hypot(vel.x, vel.z) < 0.4 && ball.position.y <= R + 0.01;
+      if (flightT > 6 || (flightT > 0.6 && slow) || ball.position.z > 6 || Math.abs(ball.position.x) > 30) finish(false, 'TOO SOFT', sfx.miss);
+    }
+    if (phase === 'after') { afterT -= dt; if (afterT <= 0) { placeBall(); say(roundDone ? roundNote : 'KICK THE BALL'); } }
+  }
+  shadow.position.set(ball.position.x, 0.012, ball.position.z);
+  shadow.scale.setScalar(THREE.MathUtils.clamp(1 - ball.position.y * 0.3, 0.3, 1));
+}
+
+// ---------- flat-screen controls: swipe up to shoot ----------
+let swipe = null;
+renderer.domElement.addEventListener('pointerdown', e => { audio(); swipe = { x: e.clientX, y: e.clientY, t: performance.now() }; });
+renderer.domElement.addEventListener('pointerup', e => {
+  if (!swipe || renderer.xr.isPresenting || phase !== 'ready') { swipe = null; return; }
+  const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y, ms = performance.now() - swipe.t; swipe = null;
+  if (dy > -30) return;
+  const tx = dx / window.innerWidth * 9;
+  const ty = THREE.MathUtils.clamp((-dy / window.innerHeight) * 4.5 - 0.6, 0.15, 3.4);
+  const T = THREE.MathUtils.clamp(ms / 300, 0.45, 1.4);
+  vel.set((tx - ball.position.x) / T, (ty - ball.position.y + 0.5 * G * T * T) / T, (GOAL_Z - ball.position.z) / T);
+  launch(THREE.MathUtils.clamp(vel.length() / 25, 0, 1), null);
+});
+
+const overlay = document.getElementById('overlay');
+document.getElementById('playFlat').addEventListener('click', () => { audio(); overlay.style.display = 'none'; say('SWIPE UP TO SHOOT'); });
+if (!('xr' in navigator)) document.getElementById('hint').textContent = 'This browser has no VR. Open this same link in the Meta Quest Browser to play with your feet.';
+
+renderer.xr.addEventListener('sessionstart', () => { audio(); overlay.style.display = 'none'; kicks = []; roundDone = false; setTimeout(() => { placeBall(); say('KICK THE BALL'); }, 600); });
+renderer.xr.addEventListener('sessionend', () => { placeFlatCamera(); placeBall(); overlay.style.display = 'flex'; });
+window.addEventListener('resize', () => { if (renderer.xr.isPresenting) return; renderer.setSize(window.innerWidth, window.innerHeight); placeFlatCamera(); });
+
+// ---------- loop ----------
+placeBall(); drawBoard();
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => { update(Math.min(clock.getDelta(), 0.05)); renderer.render(scene, camera); });
+</script>
+</body>
+</html>
