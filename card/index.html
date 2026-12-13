@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hologram card demo · ReelReady Listings</title>
+<meta property="og:title" content="Talking hologram business card (demo)">
+<meta property="og:description" content="Tap to meet Maya, a sample AI agent. Want one? DM @reelreadylistings.">
+<style>
+:root{color-scheme:dark;--bg:#04070a;--ink:#e9fbf7;--dim:#8fb3ad;--holo:#5cf2d6;--holo2:#2bb8a3;--line:#16302c}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,'Segoe UI',sans-serif;overflow-x:clip}
+a{color:var(--holo)}
+button{font:inherit;cursor:pointer}
+button:focus-visible,a:focus-visible{outline:2px solid var(--holo);outline-offset:3px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.top{display:flex;justify-content:center;padding:14px 16px 0}
+.pill{font-size:13px;color:var(--dim);border:1px solid var(--line);border-radius:99px;padding:4px 12px}
+</style>
+<div class="top"><span class="pill">Sample card · Maya is an AI-generated person</span></div>
+
+<style>
+.stage{position:relative;margin:8px auto 0;width:min(100%,430px);aspect-ratio:9/15;overflow:hidden}
+.stage canvas{position:absolute;inset:0;width:100%;height:100%;filter:drop-shadow(0 0 6px rgba(92,242,214,.55))}
+.base{position:absolute;left:12%;right:12%;bottom:3%;height:9%;border-radius:50%;background:radial-gradient(ellipse at center,rgba(92,242,214,.55),rgba(92,242,214,.12) 55%,transparent 72%);box-shadow:0 0 40px rgba(92,242,214,.35)}
+.beam{position:absolute;left:18%;right:18%;bottom:7%;top:8%;background:linear-gradient(to top,rgba(92,242,214,.16),transparent 75%);clip-path:polygon(0 100%,100% 100%,78% 0,22% 0);pointer-events:none}
+.scan{position:absolute;inset:0;pointer-events:none;background:repeating-linear-gradient(to bottom,rgba(0,0,0,.28) 0 2px,transparent 2px 5px)}
+.sweep{position:absolute;left:0;right:0;height:18%;top:-20%;pointer-events:none;background:linear-gradient(to bottom,transparent,rgba(92,242,214,.13),transparent);animation:sw 3.6s linear infinite}
+@keyframes sw{to{top:110%}}
+.orb{position:absolute;width:48px;height:48px;border-radius:50%;border:1px solid rgba(92,242,214,.6);background:rgba(4,20,18,.7);display:grid;place-items:center;color:var(--holo);animation:fl 5s ease-in-out infinite;box-shadow:0 0 14px rgba(92,242,214,.35)}
+.orb svg{width:22px;height:22px}
+@keyframes fl{50%{transform:translateY(-10px)}}
+.start{position:absolute;inset:0;display:grid;place-items:center;background:radial-gradient(ellipse at 50% 55%,rgba(92,242,214,.10),transparent 60%)}
+.start button{border:1px solid var(--holo);background:rgba(4,24,21,.85);color:var(--ink);border-radius:99px;padding:14px 26px;font-weight:600;box-shadow:0 0 24px rgba(92,242,214,.35)}
+.start[hidden]{display:none}
+</style>
+<div class="stage" id="stage">
+  <div class="beam"></div><div class="base"></div>
+  <canvas id="cv"></canvas>
+  <div class="scan"></div><div class="sweep"></div>
+  <button class="orb" style="left:4%;top:30%" data-act="call" aria-label="Call"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/></svg></button>
+  <button class="orb" style="right:4%;top:24%;animation-delay:-1.6s" data-act="email" aria-label="Email"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg></button>
+  <button class="orb" style="left:7%;top:58%;animation-delay:-3s" data-act="listings" aria-label="Listings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 11 12 4l9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/></svg></button>
+  <button class="orb" style="right:7%;top:54%;animation-delay:-4.2s" data-act="save" aria-label="Save contact"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="10" cy="8" r="4"/><path d="M3 20a7 7 0 0 1 14 0"/><path d="M19 8v6M16 11h6"/></svg></button>
+  <div class="start" id="start"><button id="go">Tap to meet Maya</button></div>
+  <video id="vid" src="hologram.mp4" playsinline preload="auto" style="position:absolute;width:2px;height:2px;opacity:0;pointer-events:none"></video>
+</div>
+
+<style>
+.who{text-align:center;padding:6px 16px 0}
+.who h1{margin:0;font-size:34px;line-height:1.05;font-weight:700}
+.who p{margin:6px 0 0;color:var(--dim)}
+.acts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;width:min(100% - 32px,430px);margin:18px auto 0}
+.acts button{min-height:48px;border-radius:14px;border:1px solid var(--line);background:#0a1513;color:var(--ink);font-weight:600}
+.acts .main{grid-column:1/-1;background:var(--holo);color:#03201b;border:0}
+.info{width:min(100% - 32px,430px);margin:12px auto 0;min-height:24px;text-align:center;color:var(--holo);font-size:15px}
+.again{display:block;margin:10px auto 0;background:none;border:0;color:var(--dim);text-decoration:underline;min-height:44px}
+.samp{text-align:center;font-size:13px;color:var(--dim);margin:4px 16px 0}
+</style>
+<section class="who">
+  <h1>Maya Laurent</h1>
+  <p>Real estate agent · Greater Toronto</p>
+</section>
+<div class="acts">
+  <button class="main" data-act="save">Save my contact</button>
+  <button data-act="call">Call</button>
+  <button data-act="email">Email</button>
+  <button data-act="listings">Listings</button>
+</div>
+<div class="info" id="info" aria-live="polite"></div>
+<button class="again" id="again">Play greeting again</button>
+<p class="samp">Sample contact details are placeholders: (416) 555-0142 · maya@example.com</p>
+
+<style>
+.offer{margin:34px 0 0;background:#0b1a17;border-top:1px solid var(--line);padding:28px 16px 40px}
+.offer div{max-width:430px;margin:0 auto}
+.offer h2{margin:0;font-size:26px;line-height:1.1}
+.offer p{color:var(--dim);margin:10px 0 0}
+.offer ul{margin:14px 0 0;padding:0;list-style:none;display:grid;gap:8px}
+.offer li{padding-left:22px;position:relative}
+.offer li::before{content:"";position:absolute;left:0;top:.55em;width:10px;height:10px;border-radius:50%;background:var(--holo);box-shadow:0 0 8px var(--holo)}
+.cta{display:inline-flex;align-items:center;min-height:48px;margin-top:18px;padding:0 22px;border-radius:99px;background:var(--holo);color:#03201b;font-weight:700;text-decoration:none}
+.mail{margin-top:10px;font-size:15px}
+</style>
+<section class="offer">
+  <div>
+    <h2>Want a card like this?</h2>
+    <p>ReelReady Listings makes talking hologram business cards for agents and local businesses.</p>
+    <ul>
+      <li>Send one photo and a 10-second voice memo</li>
+      <li>Your hologram greets people in your own voice</li>
+      <li>Tap-to-open NFC card and QR code included</li>
+    </ul>
+    <a class="cta" href="https://www.instagram.com/reelreadylistings/">DM @reelreadylistings</a>
+    <p class="mail">or email reelreadylistings@gmail.com</p>
+  </div>
+</section>
+
+<script>
+{
+const C={name:"Maya Laurent",title:"Real estate agent (sample)",tel:"(416) 555-0142",mail:"maya@example.com"};
+const vid=document.getElementById('vid'),cv=document.getElementById('cv'),ctx=cv.getContext('2d');
+const off=document.createElement('canvas'),oc=off.getContext('2d',{willReadFrequently:true});
+const COLS=78,ROWS=130;off.width=COLS;off.height=ROWS;
+const info=document.getElementById('info');
+let ready=false,started=false,t0=performance.now();
+function size(){const r=cv.getBoundingClientRect(),d=Math.min(2,devicePixelRatio||1);cv.width=r.width*d;cv.height=r.height*d}
+const ro=new ResizeObserver(size);ro.observe(cv);
+function draw(now){
+  requestAnimationFrame(draw);
+  if(!ready)return;
+  const W=cv.width,H=cv.height;ctx.clearRect(0,0,W,H);
+  const vw=vid.videoWidth,vh=vid.videoHeight;if(!vw)return;
+  // fit the person into the stage (keep aspect), leave room for the base
+  const ar=vw/vh,boxH=H*0.9,boxW=boxH*ar,ox=(W-boxW)/2,oy=H*0.02;
+  oc.drawImage(vid,0,0,COLS,ROWS);
+  const px=oc.getImageData(0,0,COLS,ROWS).data;
+  const cw=boxW/COLS,ch=boxH/ROWS,t=(now-t0)/1000;
+  const flick=0.88+0.12*Math.sin(t*23)*Math.sin(t*7.3);
+  const glitchRow=(Math.random()<0.04)?Math.floor(Math.random()*ROWS):-1;
+  ctx.globalCompositeOperation='lighter';
+  for(let y=0;y<ROWS;y++){
+    const shift=(y===glitchRow)?(Math.random()-.5)*cw*6:0;
+    for(let x=0;x<COLS;x++){
+      const i=(y*COLS+x)*4,L=(px[i]*.3+px[i+1]*.59+px[i+2]*.11)/255;
+      if(L<0.07)continue;
+      const Lb=Math.sqrt(L);
+      const r=Math.min(cw,ch)*(0.18+0.42*Math.min(1,Lb*1.1));
+      ctx.fillStyle=`rgba(92,242,214,${(0.2+0.8*Lb)*flick})`;
+      ctx.beginPath();ctx.arc(ox+x*cw+cw/2+shift,oy+y*ch+ch/2,r,0,6.283);ctx.fill();
+    }
+  }
+  ctx.globalCompositeOperation='source-over';
+}
+requestAnimationFrame(draw);
+vid.addEventListener('loadeddata',()=>{ready=true});
+async function play(){
+  try{vid.currentTime=0;vid.muted=false;await vid.play();}catch(e){vid.muted=true;try{await vid.play()}catch(_){}}
+}
+document.getElementById('go').addEventListener('click',()=>{document.getElementById('start').hidden=true;started=true;play()});
+document.getElementById('again').addEventListener('click',()=>{document.getElementById('start').hidden=true;play()});
+async function act(a){
+  if(a==='call'){info.textContent='On a real card this calls the agent. Sample number: '+C.tel;}
+  else if(a==='email'){info.textContent='On a real card this emails the agent. Sample address: '+C.mail;}
+  else if(a==='listings'){info.textContent='On a real card, this opens the agent\u2019s listings page.';}
+  else if(a==='save'){
+    const l=document.createElement('a');l.href='maya-laurent.vcf';l.download='maya-laurent.vcf';
+    document.body.appendChild(l);l.click();l.remove();
+    info.textContent='Opening the contact card (sample)\u2026';
+  }
+}
+document.querySelectorAll('[data-act]').forEach(b=>b.addEventListener('click',()=>act(b.dataset.act)));
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+BEGIN:VCARD
+VERSION:3.0
+N:Laurent;Maya;;;
+FN:Maya Laurent (sample)
+TITLE:Real estate agent (sample)
+TEL;TYPE=CELL:+1-416-555-0142
+EMAIL:maya@example.com
+NOTE:Sample contact from a hologram card demo by ReelReady Listings (instagram.com/reelreadylistings). Not a real person.
+END:VCARD
